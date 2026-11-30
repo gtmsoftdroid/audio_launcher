@@ -4,21 +4,25 @@ import 'package:audiolauncher/db/db.dart';
 import 'package:audiolauncher/model/model.dart';
 import 'package:audiolauncher/util/common.dart';
 
-List<String> pathsToSearch = [
-  "/storage/emulated/0",
-  "/storage/sdcard1",
-  "/home/gabriel/Descargas/ost",
-];
-
 Future<void> getCollectionData(Function? postSync) async {
-  List<Artist> artists = await (await (await DB.getInstance())).getArtists();
-  List<Album> albums = await (await DB.getInstance()).getAlbums();
+  List<Artist> artists = [];
+  try {
+  artists = await ((await DB.getInstance())).getArtists();  
+  } catch (e) {    
+  }
+  
+  List<Album> albums = [];
+  try {
+    albums= await (await DB.getInstance()).getAlbums();  
+  } catch (e) {    
+  }
+  
   if (postSync != null) {
     postSync(artists, albums);
   }
 }
 
-Future<void> syncCollectionData(Function? postSync) async {
+Future<void> syncCollectionData(List<String> pathsToSearch, Function? postSync) async {
   await (await DB.getInstance()).markAllAsNotFound();
   //Buscar archivos y obtener metadata
   for (String path in pathsToSearch) {

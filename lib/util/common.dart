@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:audiolauncher/model/model.dart';
 import 'package:audiotags/audiotags.dart';
 import 'package:path/path.dart';
+import 'package:path_provider/path_provider.dart';
 
 final List<String> audioExtensions = [".mp3", ".m4a", ".ogg", ".flac", ".alac", ".aac", ".wav"];
 final List<String> imageExtensions = [".bmp", ".jpg", ".jpeg", ".png", ".tiff", ".webp", ".gif"];
@@ -96,4 +97,17 @@ Future<List<Artist>> getAudioInfoFromFiles(List<File> files) async {
   artists.forEach((k, artist) => artist.albums = artist.albumsMap.values.toList());
 
   return artists.values.toList();
+}
+
+Future<String?> getExternalSdCardPath() async {
+  try {
+    List<Directory>? extDirectories = await getExternalStorageDirectories();
+    if (extDirectories != null) {
+      List<String> dirs = extDirectories[1].toString().split('/');
+      String rebuiltPath = '/' + dirs[1] + '/' + dirs[2];
+      //print("rebuilt path: " + rebuiltPath);
+      return rebuiltPath;
+    }
+  } catch (e) {}
+  return null;
 }

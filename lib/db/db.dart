@@ -138,7 +138,7 @@ class DB {
 
     var songsData = await db!.query(
       "songs",
-      where: "path in (" + _generateParameterListQm(paths.length) + ")",
+      where: "path in (${_generateParameterListQm(paths.length)})",
       whereArgs: paths,
     );
 
@@ -154,7 +154,7 @@ class DB {
     await db!.update(
       "songs",
       {"founded": 1},
-      where: "idSong in (" + _generateParameterListQm(idsSongs.length) + ")",
+      where: "idSong in (${_generateParameterListQm(idsSongs.length)})",
       whereArgs: idsSongs,
     );
   }
@@ -176,7 +176,7 @@ class DB {
       where: "idArtist = ? AND albumName = ? ",
       whereArgs: [newAlbum.idArtist, newAlbum.albumName],
     );
-    if (albums.length > 0) {
+    if (albums.isNotEmpty) {
       return _albumMapper(albums[0]);
     } else {
       await addNewAlbum(newAlbum);
@@ -191,7 +191,7 @@ class DB {
       where: "artistName = ?",
       whereArgs: [newArtist.artistName],
     );
-    if (artists.length > 0) {
+    if (artists.isNotEmpty) {
       return _artistMapper(artists[0]);
     } else {
       await addNewArtist(newArtist);

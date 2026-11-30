@@ -34,17 +34,27 @@ dependencies:
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^1.0.8
-  just_audio: ^0.9.30
-  installed_apps: ^1.5.2
-  permission_handler: ^11.3.1
-  device_info_plus: ^11.2.0
-  fluttertoast: ^8.2.10
+  just_audio_platform_interface: ^4.6.0
+  audio_session: ">=0.1.24 <0.3.0"
+  rxdart: '>=0.26.0 <0.29.0'
+  just_audio: ^0.10.5
+  installed_apps: ^2.1.1
+  permission_handler: ^12.0.1
+  device_info_plus: ^13.1.0
+  fluttertoast: ^9.0.0
   audiotags: ^1.4.3
   path: ^1.9.0
   sqflite: ^2.4.1
   sqflite_common_ffi: ^2.3.4+4
   audio_service: ^0.18.16
-  sqlite3_flutter_libs: ^0.5.28
+  sqlite3_flutter_libs: ^0.6.0+eol
+  audio_video_progress_bar: ^2.0.3
+  shared_preferences: ^2.5.3
+  path_provider: ^2.1.6
+  flutter_hero_photo_viewer: ^0.1.0
+  icon_file: ^0.0.3
+  open_app_file: ^4.0.5
+
 
 dev_dependencies:
   flutter_test:
@@ -55,7 +65,7 @@ dev_dependencies:
   # activated in the `analysis_options.yaml` file located at the root of your
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
-  flutter_lints: ^5.0.0
+  flutter_lints: ^6.0.0
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec

@@ -1,12 +1,17 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:audiolauncher/db/db.dart';
+import 'package:audiolauncher/model/just_audio_common.dart';
 import 'package:audiolauncher/model/model.dart';
 import 'package:audiolauncher/services/sync-service.dart';
+import 'package:audiolauncher/util/PrefUtil.dart';
 import 'package:audiolauncher/util/common.dart';
+import 'package:audiotags/audiotags.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hero_photo_viewer/flutter_hero_photo_viewer.dart';
 import 'package:fluttertoast/fluttertoast.dart';
 import 'package:installed_apps/app_info.dart';
 import 'package:installed_apps/installed_apps.dart';
@@ -14,10 +19,16 @@ import 'package:just_audio/just_audio.dart';
 import 'package:path/path.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import 'package:audio_service/audio_service.dart';
 import 'services/audio_handler.dart';
+import 'package:rxdart/rxdart.dart';
+import 'package:path/path.dart' as path;
+import "package:icon_file/icon_file.dart";
+import 'package:open_app_file/open_app_file.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await PrefUtil.init();
+
   if (Platform.isLinux) {
     sqfliteFfiInit();
   }
@@ -49,7 +60,7 @@ class MyHomePage extends StatefulWidget {
   State<MyHomePage> createState() => _MyHomePageState();
 }
 
-final List<String> mainPaths = ["/storage/emulated/0", "/storage/sdcard1", "/"];
+List<String> mainPaths = [];
 
 class _MyHomePageState extends State<MyHomePage> {
   List<AppInfo> _applications = [];
@@ -62,7 +73,7 @@ class _MyHomePageState extends State<MyHomePage> {
   bool _isUpdatingColeccion = true;
   List<Artist> _artistsData = [];
   List<Album> _albumsData = [];
-  List<Song> _songsData = [];
+  final List<Song> _songsData = [];
   List _showingElements = [];
 
   Widget? _explorerPage;
@@ -72,8 +83,57 @@ class _MyHomePageState extends State<MyHomePage> {
 
   int? _currentSelectedPage = 0;
 
-  bool _useButtonBar = false;
-  bool _showToast = false;
+  final bool _useButtonBar = false;
+  final bool _showToast = false;
+  List<String> _statePlaylist = [];
+
+  Future<void> loadStorage() async {
+    List<String> initialPaths = ["/storage/emulated/0"];
+
+    String? externalSd = await getExternalSdCardPath();
+
+    if (externalSd != null) {
+      initialPaths.add(externalSd);
+    }
+    initialPaths.add("/storage/sdcard1");
+    initialPaths.add("/");
+
+    for (String pat in initialPaths) {
+      print("testing path: " + pat);
+      Directory d = Directory(pat);
+      if (d.existsSync()) {
+        print("existe " + pat);
+        mainPaths.add(pat);
+      } else {
+        print("no existe " + pat);
+      }
+
+      // print("Obteniendo directorios de storage");
+
+      // List<Directory>? listStorage = await getExternalStorageDirectories();
+
+      // //Directory storageDir =  Directory("/storage");
+      // //if (storageDir != null && storageDir.existsSync()) {
+      // //List<FileSystemEntity> listStorage = storageDir.listSync();
+      // if (listStorage != null) {
+      //   print("Total de elementos de storage: " + listStorage.length.toString());
+      //   for (Directory storageElement in listStorage) {
+      //     String pathDir = storageElement.absolute.path;
+      //     String name = path.basename(pathDir);
+      //     print("sí es dir: " + pathDir);
+      //     if (name != "emulated") {
+      //       print("agregando no es emulated: " + pathDir);
+      //       mainPaths.add(pathDir);
+      //     } else {
+      //       print("no agregando es emulated: " + pathDir);
+      //     }
+      //   }
+      // }
+      // } else {
+      //   print("No existe /storage");
+      // }
+    }
+  }
 
   bool _buttonsHandler(KeyEvent event) {
     var device = "${event.deviceType.label}(${event.deviceType.name})";
@@ -126,10 +186,21 @@ class _MyHomePageState extends State<MyHomePage> {
   @override
   void initState() {
     super.initState();
+
+    requestStoragePermission();
+    _player.setVolume(1.0);
     initAudioService(_player);
     getApplications();
-    requestStoragePermission();
     HardwareKeyboard.instance.addHandler(_buttonsHandler);
+
+    int? index = getPlayingIndex();
+    List<String>? playlist = getPlaylist();
+
+    if (index != null && playlist != null) {
+      _statePlaylist = playlist;
+      setupPlayer(_player, index, playlist);
+    }
+
     getCollectionData((artists, albums) {
       setState(() {
         _artistsData = artists;
@@ -138,6 +209,11 @@ class _MyHomePageState extends State<MyHomePage> {
         _isUpdatingColeccion = false;
       });
     });
+
+    try {
+      loadStorage();
+    } catch (e) {}
+
     /*
     try {
       // AAC example: https://dl.espressif.com/dl/audio/ff-16b-2c-44100hz.aac
@@ -169,7 +245,7 @@ class _MyHomePageState extends State<MyHomePage> {
                 Widget? page;
                 switch (item) {
                   case 0:
-                    page = getAudioPlayerPage(_player);
+                    page = getAudioPlayerPage(_player, context);
                     break;
                   case 1:
                     page = getFileExplorerPage(_currentFilesDir);
@@ -242,48 +318,90 @@ class _MyHomePageState extends State<MyHomePage> {
   }
 
   void getApplications() async {
-    final apps = await InstalledApps.getInstalledApps(true, true, "");
+    if (Platform.isLinux) {
+      return;
+    }
+    final apps = await InstalledApps.getInstalledApps(excludeNonLaunchableApps: true, excludeSystemApps: true, withIcon: true);
     setState(() {
       _applications = apps;
     });
   }
 
-  Widget getAudioPlayerPage(AudioPlayer player) {
+  Widget getAudioPlayerPage(AudioPlayer player, BuildContext context) {
     return Scaffold(
       extendBodyBehindAppBar: true,
-      appBar: AppBar(
-        backgroundColor: Colors.transparent,
-      ),
       backgroundColor: Colors.transparent,
+      floatingActionButton: FloatingActionButton(
+        onPressed: () {
+          _showPlaylist(context);
+        },
+        backgroundColor: Colors.transparent,
+        child: Icon(
+          Icons.list,
+          color: Colors.white,
+        ),
+      ),
+      floatingActionButtonLocation: FloatingActionButtonLocation.endTop,
       body: SafeArea(
         child: Center(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.center,
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
+              Stack(),
               // Display play/pause button and volume/speed sliders.
               ControlButtons(player),
               // Display seek bar. Using StreamBuilder, this widget rebuilds
               // each time the position, buffered position or duration changes.
-              // StreamBuilder<PositionData>(
-              //   stream: _positionDataStream,
-              //   builder: (context, snapshot) {
-              //     final positionData = snapshot.data;
-              //     return SeekBar(
-              //       duration: positionData?.duration ?? Duration.zero,
-              //       position: positionData?.position ?? Duration.zero,
-              //       bufferedPosition:
-              //           positionData?.bufferedPosition ?? Duration.zero,
-              //       onChangeEnd: _player.seek,
-              //     );
-              //   },
-              // ),
+              StreamBuilder<PositionData>(
+                stream: _positionDataStream,
+                builder: (context, snapshot) {
+                  final positionData = snapshot.data;
+                  return SeekBar(
+                    duration: positionData?.duration ?? Duration.zero,
+                    position: positionData?.position ?? Duration.zero,
+                    bufferedPosition: Duration.zero,
+                    //bufferedPosition: positionData?.bufferedPosition ?? Duration.zero,
+                    onChangeEnd: _player.seek,
+                  );
+                },
+              ),
             ],
           ),
         ),
       ),
     );
   }
+
+  void _showPlaylist(BuildContext context) {
+    if (_statePlaylist.isNotEmpty) {
+      List<Widget> elements = [];
+
+      for (int i = 0; i < _statePlaylist.length; i++) {
+        elements.add(SimpleDialogOption(
+          child: Text(
+            basename(_statePlaylist[i]),
+          ),
+          onPressed: () {
+            setupPlayer(_player, i, _statePlaylist);
+            Navigator.pop(context);
+          },
+        ));
+      }
+      SimpleDialog dialog = SimpleDialog(
+        title: const Text('Playlist'),
+        children: elements,
+      );
+      showDialog(
+        context: context,
+        builder: (BuildContext context) {
+          return dialog;
+        },
+      );
+    }
+  }
+
+  Stream<PositionData> get _positionDataStream => Rx.combineLatest3<Duration, Duration, Duration?, PositionData>(_player.positionStream, _player.bufferedPositionStream, _player.durationStream, (position, bufferedPosition, duration) => PositionData(position, bufferedPosition, duration ?? Duration.zero));
 
   Widget getApplicationsGridPage(List<AppInfo> applications) {
     _applicationsPage ??= Scaffold(
@@ -316,10 +434,13 @@ class _MyHomePageState extends State<MyHomePage> {
 
   void requestStoragePermission() async {
     DeviceInfoPlugin deviceInfo = DeviceInfoPlugin();
-    AndroidDeviceInfo androidInfo = await deviceInfo.androidInfo;
+    AndroidDeviceInfo? androidInfo;
+    try {
+      androidInfo = await deviceInfo.androidInfo;
+    } catch (e) {}
 
     //String currentDirPath = "/home/gabriel/Descargas";
-    if (Platform.isAndroid && androidInfo.version.sdkInt > 29) {
+    if (Platform.isAndroid && androidInfo != null && androidInfo.version.sdkInt > 29) {
       status = await Permission.manageExternalStorage.request();
     } else {
       status = await Permission.storage.request();
@@ -392,6 +513,7 @@ class _MyHomePageState extends State<MyHomePage> {
           ),
           Expanded(
             child: ListView.builder(
+                key: PageStorageKey("explorer"),
                 controller: scrollController,
                 itemCount: allElements.length,
                 itemBuilder: (BuildContext context, int index) {
@@ -445,16 +567,22 @@ class _MyHomePageState extends State<MyHomePage> {
                       } else if (isAnAudioFile(pathLowercase)) {
                         var (index, paths) = getAllFilesByType(allElements, audioExtensions, path);
 
-                        final playlist = ConcatenatingAudioSource(
-                          useLazyPreparation: true,
-                          //shuffleOrder: DefaultShuffleOrder(),
-                          // Specify the playlist items
-                          children: [
-                            for (int i = 0; i < paths.length; i++) AudioSource.file(paths[i]),
-                          ],
-                        );
-                        _player.setAudioSource(playlist, initialIndex: index, initialPosition: Duration.zero);
+                        savePlayingIndex(index);
+                        savePlaylist(paths);
+                        _statePlaylist = paths;
+                        setupPlayer(_player, index, paths);
                         _player.play();
+                      } else if (isAnImageFile(pathLowercase)) {
+                        var (index, paths) = getAllFilesByType(allElements, imageExtensions, path);
+                        HeroPhotoViewer.open(
+                          context,
+                          photos: paths.map((p) {
+                            return HeroPhoto(image: FileImage(File(p)));
+                          }).toList(),
+                          initialIndex: index,
+                        );
+                      } else {
+                        OpenAppFile.open(path);
                       }
                     },
                   );
@@ -481,7 +609,7 @@ class _MyHomePageState extends State<MyHomePage> {
               setState(() {
                 _isUpdatingColeccion = true;
               });
-              syncCollectionData((artists, albums) {
+              syncCollectionData(mainPaths, (artists, albums) {
                 setState(() {
                   _albumsData = albums;
                   _artistsData = artists;
@@ -558,7 +686,7 @@ class _MyHomePageState extends State<MyHomePage> {
 }
 
 class MusicCollectionGridItem extends StatelessWidget {
-  final dynamic? element;
+  final dynamic element;
   const MusicCollectionGridItem({
     this.element,
     super.key,
@@ -638,6 +766,15 @@ class AppGridItem extends StatelessWidget {
   }
 }
 
+Future<Tag?>? getAudioInfo(AudioPlayer player) {
+  Future<Tag?>? tag;
+  if (player.sequenceState != null && player.sequenceState!.currentSource != null) {
+    String path = player.sequenceState!.currentSource!.tag;
+    tag = AudioTags.read(path);
+  }
+  return tag;
+}
+
 class ControlButtons extends StatelessWidget {
   final AudioPlayer player;
 
@@ -645,98 +782,300 @@ class ControlButtons extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
+    double bodyHeight = MediaQuery.of(context).size.height - 48; // - Scaffold.of(context).appBarMaxHeight!;
+    double bodyWidth = MediaQuery.of(context).size.width;
+    return Column(
       children: [
-        // Opens volume slider dialog
-        IconButton(
-          icon: const Icon(Icons.repeat),
-          onPressed: () {
-            player.setLoopMode(LoopMode.all);
-            // showSliderDialog(
-            //   context: context,
-            //   title: "Adjust volume",
-            //   divisions: 10,
-            //   min: 0.0,
-            //   max: 1.0,
-            //   value: player.volume,
-            //   stream: player.volumeStream,
-            //   onChanged: player.setVolume,
-            // );
-          },
-        ),
-
-        IconButton(
-            icon: const Icon(Icons.skip_previous),
-            onPressed: () {
-              player.seekToPrevious();
-            }),
-
-        /// This StreamBuilder rebuilds whenever the player state changes, which
-        /// includes the playing/paused state and also the
-        /// loading/buffering/ready state. Depending on the state we show the
-        /// appropriate button or loading indicator.
-
-        StreamBuilder<PlayerState>(
-          stream: player.playerStateStream,
+        StreamBuilder<int?>(
+          stream: player.currentIndexStream,
           builder: (context, snapshot) {
-            final playerState = snapshot.data;
-            final processingState = playerState?.processingState;
-            final playing = playerState?.playing;
-            if (processingState == ProcessingState.loading || processingState == ProcessingState.buffering) {
-              return Container(
-                margin: const EdgeInsets.all(8.0),
-                width: 64.0,
-                height: 64.0,
-                child: const CircularProgressIndicator(),
-              );
-            } else if (playing != true) {
-              return IconButton(
-                icon: const Icon(Icons.play_arrow),
-                iconSize: 64.0,
-                onPressed: player.play,
-              );
-            } else if (processingState != ProcessingState.completed) {
-              return IconButton(
-                icon: const Icon(Icons.pause),
-                iconSize: 64.0,
-                onPressed: player.pause,
-              );
-            } else {
-              return IconButton(
-                icon: const Icon(Icons.replay),
-                iconSize: 64.0,
-                onPressed: () => player.seek(Duration.zero),
-              );
-            }
+            return FutureBuilder(
+                future: getAudioInfo(player),
+                builder: (context, AsyncSnapshot<Tag?> snapshot) {
+                  String? artist;
+                  String? album;
+                  String? songName;
+                  List<Picture> pictures = List.empty();
+                  if (snapshot.hasData && snapshot.data != null) {
+                    artist = snapshot.data!.albumArtist;
+                    album = snapshot.data!.album;
+                    songName = snapshot.data!.title;
+                    pictures = snapshot.data!.pictures;
+                  }
+                  if (songName == null || songName == "") {
+                    if (player != null && player.sequenceState != null && player.sequenceState.currentSource != null) {
+                      String file = player.sequenceState!.currentSource!.tag;
+                      String filename = path.basename(file);
+                      int lastIndex = filename.lastIndexOf(".");
+                      if (lastIndex != -1) {
+                        songName = filename.substring(0, lastIndex);
+                      }
+                    }
+                  }
+                  if (player.currentIndex != null) {
+                    savePlayingIndex(player.currentIndex!);
+                  }
+                  //Fluttertoast.showToast(msg: "Song change:  " + (songName == null ? "sin titulo" : songName!));
+                  return Stack(
+                    children: [
+                      pictures.isEmpty
+                          ? Container(
+                              child: SizedBox(
+                                height: bodyHeight,
+                                width: bodyWidth,
+                              ),
+                            )
+                          : Image.memory(
+                              pictures[0].bytes,
+                              height: bodyHeight,
+                              width: bodyWidth,
+                            ),
+                      Container(
+                        width: bodyWidth,
+                        height: bodyHeight,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Column(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                Text(
+                                  songName ?? "Canción desconocida",
+                                  overflow: TextOverflow.fade,
+                                  textAlign: TextAlign.center,
+                                  maxLines: 2,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 20,
+                                    backgroundColor: Color(0xb0333333),
+                                  ),
+                                ),
+                                Text(artist ?? "Artista desconocido",
+                                    overflow: TextOverflow.fade,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 15,
+                                      backgroundColor: Color(0xb0333333),
+                                    )),
+                                Text(album ?? "Album desconocido",
+                                    overflow: TextOverflow.fade,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 10,
+                                      backgroundColor: Color(0xb0333333),
+                                    )),
+                                Container(
+                                  height: 10,
+                                ),
+                                Container(
+                                  //decoration: BoxDecoration(color:Color(0xb0333333),),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      // Opens volume slider dialog
+                                      ElevatedButton(
+                                        style: ElevatedButton.styleFrom(
+                                          // styling the button
+                                          shape: CircleBorder(),
+                                          padding: EdgeInsets.all(20),
+                                          backgroundColor: Color(0xb0333333), // Button color
+                                          foregroundColor: Colors.white, // Splash color
+                                        ),
+                                        child: const Icon(
+                                          Icons.repeat,
+                                          color: Colors.white,
+                                        ),
+                                        onPressed: () {
+                                          player.setLoopMode(LoopMode.all);
+                                          // showSliderDialog(
+                                          //   context: context,
+                                          //   title: "Adjust volume",
+                                          //   divisions: 10,
+                                          //   min: 0.0,
+                                          //   max: 1.0,
+                                          //   value: player.volume,
+                                          //   stream: player.volumeStream,
+                                          //   onChanged: player.setVolume,
+                                          // );
+                                        },
+                                      ),
+
+                                      ElevatedButton(
+                                          style: ElevatedButton.styleFrom(
+                                            // styling the button
+                                            shape: CircleBorder(),
+                                            padding: EdgeInsets.all(20),
+                                            backgroundColor: Color(0xb0333333), // Button color
+                                            foregroundColor: Colors.white, // Splash color
+                                          ),
+                                          child: const Icon(Icons.skip_previous),
+                                          onPressed: () {
+                                            player.seekToPrevious();
+                                          }),
+
+                                      /// This StreamBuilder rebuilds whenever the player state changes, which
+                                      /// includes the playing/paused state and also the
+                                      /// loading/buffering/ready state. Depending on the state we show the
+                                      /// appropriate button or loading indicator.
+
+                                      StreamBuilder<PlayerState>(
+                                        stream: player.playerStateStream,
+                                        builder: (context, snapshot) {
+                                          final playerState = snapshot.data;
+                                          final processingState = playerState?.processingState;
+                                          final playing = playerState?.playing;
+                                          if (processingState == ProcessingState.loading || processingState == ProcessingState.buffering) {
+                                            return Container(
+                                              margin: const EdgeInsets.all(8.0),
+                                              width: 64.0,
+                                              height: 64.0,
+                                              child: const CircularProgressIndicator(),
+                                            );
+                                          } else if (playing != true) {
+                                            return ElevatedButton(
+                                              style: ElevatedButton.styleFrom(
+                                                // styling the button
+                                                shape: CircleBorder(),
+                                                padding: EdgeInsets.all(20),
+                                                backgroundColor: Color(0xb0333333), // Button color
+                                                foregroundColor: Colors.white, // Splash color
+                                              ),
+                                              child: const Icon(
+                                                Icons.play_arrow,
+                                                size: 32,
+                                              ),
+                                              onPressed: player.play,
+                                            );
+                                          } else if (processingState != ProcessingState.completed) {
+                                            return ElevatedButton(
+                                              style: ElevatedButton.styleFrom(
+                                                // styling the button
+                                                shape: CircleBorder(),
+                                                padding: EdgeInsets.all(20),
+                                                backgroundColor: Color(0xb0333333), // Button color
+                                                foregroundColor: Colors.white, // Splash color
+                                              ),
+                                              child: const Icon(
+                                                Icons.pause,
+                                                size: 32,
+                                              ),
+                                              onPressed: player.pause,
+                                            );
+                                          } else {
+                                            return ElevatedButton(
+                                              style: ElevatedButton.styleFrom(
+                                                // styling the button
+                                                shape: CircleBorder(),
+                                                padding: EdgeInsets.all(20),
+                                                backgroundColor: Color(0xb0333333), // Button color
+                                                foregroundColor: Colors.white, // Splash color
+                                              ),
+                                              child: const Icon(
+                                                Icons.replay,
+                                                size: 32,
+                                              ),
+                                              onPressed: () => player.seek(Duration.zero),
+                                            );
+                                          }
+                                        },
+                                      ),
+                                      ElevatedButton(
+                                          style: ElevatedButton.styleFrom(
+                                            // styling the button
+                                            shape: CircleBorder(),
+                                            padding: EdgeInsets.all(20),
+                                            backgroundColor: Color(0xb0333333), // Button color
+                                            foregroundColor: Colors.white, // Splash color
+                                          ),
+                                          child: const Icon(Icons.skip_next),
+                                          onPressed: () {
+                                            player.seekToNext();
+                                          }),
+                                      // Opens speed slider dialog
+                                      StreamBuilder<double>(
+                                        stream: player.speedStream,
+                                        builder: (context, snapshot) => ElevatedButton(
+                                          style: ElevatedButton.styleFrom(
+                                            // styling the button
+                                            shape: CircleBorder(),
+                                            padding: EdgeInsets.all(20),
+                                            backgroundColor: Color(0xb0333333), // Button color
+                                            foregroundColor: Colors.white, // Splash color
+                                          ),
+                                          child: Icon(Icons.shuffle),
+                                          onPressed: () {
+                                            player.shuffle();
+                                            // showSliderDialog(
+                                            //   context: context,
+                                            //   title: "Adjust speed",
+                                            //   divisions: 10,
+                                            //   min: 0.5,
+                                            //   max: 1.5,
+                                            //   value: player.speed,
+                                            //   stream: player.speedStream,
+                                            //   onChanged: player.setSpeed,
+                                            // );
+                                          },
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  );
+                });
           },
-        ),
-        IconButton(
-            icon: const Icon(Icons.skip_next),
-            onPressed: () {
-              player.seekToNext();
-            }),
-        // Opens speed slider dialog
-        StreamBuilder<double>(
-          stream: player.speedStream,
-          builder: (context, snapshot) => IconButton(
-            icon: Icon(Icons.shuffle),
-            onPressed: () {
-              player.shuffle();
-              // showSliderDialog(
-              //   context: context,
-              //   title: "Adjust speed",
-              //   divisions: 10,
-              //   min: 0.5,
-              //   max: 1.5,
-              //   value: player.speed,
-              //   stream: player.speedStream,
-              //   onChanged: player.setSpeed,
-              // );
-            },
-          ),
         ),
       ],
     );
   }
+}
+
+void savePlayingIndex(int index) {
+  PrefUtil.getSharedPreferences().setInt("current.playing.index", index);
+}
+
+int? getPlayingIndex() {
+  int? index = PrefUtil.getSharedPreferences().getInt("current.playing.index");
+  return index;
+}
+
+void savePlaylist(List<String> playlist) {
+  String json = jsonEncode(playlist);
+  PrefUtil.getSharedPreferences().setString("current.playing.list", json);
+}
+
+List<String>? getPlaylist() {
+  String? json = PrefUtil.getSharedPreferences().getString("current.playing.list");
+  if (json != null) {
+    List<dynamic> dynamlist = jsonDecode(json);
+    List<String> list = List.empty(growable: true);
+    for (var d in dynamlist) {
+      list.add(d.toString());
+    }
+    return list;
+  }
+
+  return null;
+}
+
+void setupPlayer(AudioPlayer player, int index, List<String> paths) {
+  final playlist = ConcatenatingAudioSource(
+    useLazyPreparation: true,
+    //shuffleOrder: DefaultShuffleOrder(),
+    // Specify the playlist items
+    children: [
+      for (int i = 0; i < paths.length; i++) AudioSource.file(paths[i], tag: paths[i]),
+    ],
+  );
+  player.setAudioSource(playlist, initialIndex: index, initialPosition: Duration.zero);
 }
